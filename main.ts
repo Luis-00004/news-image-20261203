@@ -1,84 +1,97 @@
-// main.ts — pengirim entri "Thursday 3 December 2026" untuk bounty
-// make.fun news-image-20261203.
-//
-// Tugas file ini kecil dan disengaja: ia hanya menyalin entry.png
-// (gambar koran satu halaman yang sudah jadi) ke folder output yang
-// diminta make.fun, sambil memastikan berkasnya memang PNG yang utuh
-// dan ukurannya masih di bawah batas 1 MiB.
-//
-// Menjalankan:
-//   MAKEFUN_OUTPUT_DIR=/tmp/out node main.ts
-//
-// Tanpa variabel lingkungan, hasil ditulis ke /output.
+// Program kecil untuk menyalin entry.png ke direktori keluaran.
+// Dijalankan oleh kit make.fun: MAKEFUN_OUTPUT_DIR menentukan tujuan,
+// bawaan /output. Sebelum menyalin, berkas diverifikasi:
+//  - ada dan merupakan berkas biasa
+//  - ukuran tidak lebih dari 1.048.576 byte (1 MiB)
+//  - 8 byte pertama adalah tanda tangan PNG
+//  - chunk IHDR menyatakan 1024x1024
+// Kegagalan apa pun mencetak pesan ke stderr dan keluar dengan kode 1.
 
-import { copyFile, mkdir, readFile, stat } from "node:fs/promises";
-import { join } from "node:path";
+import { copyFile, mkdir, stat } from "node:fs/promises";
+import path from "node:path";
 
-// Delapan byte pembuka setiap berkas PNG yang sah.
-const PNG_SIGNATURE = Buffer.from([
+const NAMA_BERKAS = "entry.png";
+const UKURAN_MAKS = 1_048_576;
+const LEBAR_DIINGINKAN = 1024;
+const TINGGI_DIINGINKAN = 1024;
+
+// Tanda tangan PNG: 0x89 0x50 0x4E 0x47 0x0D 0x0A 0x1A 0x0A
+const TANDA_TANGAN_PNG = Buffer.from([
   0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a,
 ]);
 
-// Batas ukuran entri menurut aturan bounty: 1 MiB.
-const MAX_BYTES = 1_048_576;
-
-const SOURCE_NAME = "entry.png";
-
-function fail(message: string): never {
-  console.error(`error: ${message}`);
+function gagal(pesan: string): never {
+  console.error(`error: ${pesan}`);
   process.exit(1);
 }
 
 async function main(): Promise<void> {
-  const outDir = process.env.MAKEFUN_OUTPUT_DIR ?? "/output";
-  const sourcePath = join(import.meta.dirname, SOURCE_NAME);
-  const targetPath = join(outDir, SOURCE_NAME);
+  const dirSumber = import.meta.dirname;
+  const sumber = path.join(dirSumber, NAMA_BERKAS);
 
-  let info;
+  const dirKeluaran =
+    process.env.MAKEFUN_OUTPUT_DIR ?? "/output";
+  const tujuan = path.join(dirKeluaran, NAMA_BERKAS);
+
+  // 1. Berkas harus ada dan merupakan berkas biasa.
+  let info: Awaited<ReturnType<typeof stat>>;
   try {
-    info = await stat(sourcePath);
+    info = await stat(sumber);
   } catch {
-    fail(`tidak menemukan ${SOURCE_NAME} di ${import.meta.dirname}`);
+    gagal(`berkas tidak ditemukan: ${sumber}`);
   }
-
   if (!info.isFile()) {
-    fail(`${SOURCE_NAME} bukan berkas biasa — tidak bisa disalin`);
+    gagal(`bukan berkas biasa: ${sumber}`);
   }
 
-  if (info.size > MAX_BYTES) {
-    fail(
-      `${SOURCE_NAME} berukuran ${info.size} byte, melewati batas ${MAX_BYTES} byte`,
+  // 2. Ukuran tidak boleh melebihi 1 MiB.
+  if (info.size > UKURAN_MAKS) {
+    gagal(
+      `ukuran ${info.size} byte melebihi batas ${UKURAN_MAKS} byte`,
     );
   }
 
-  const head = await readFile(sourcePath).then((buf) => buf.subarray(0, 8));
-  if (!head.equals(PNG_SIGNATURE)) {
-    fail(`${SOURCE_NAME} bukan PNG: delapan byte pertamanya tidak cocok`);
-  }
+  // 3. Baca 33 byte pertama: tanda tangan (8) + panjang IHDR (4)
+  //    + jenis chunk "IHDR" (4) + lebar (4) + tinggi (4) + data lain.
+  const { open } = await import("node:fs/promises");
+  const pegangan = await open(sumber, "r");
+  try {
+    const kepala = Buffer.alloc(33);
+    const { bytesRead } = await pegangan.read(kepala, 0, 33, 0);
+    if (bytesRead < 33) {
+      gagal(`berkas terlalu pendek (${bytesRead} byte terbaca)`);
+    }
 
-  // IHDR dimulai tepat setelah signature: 4 byte panjang + 4 byte nama
-  // chunk, lalu lebar dan tinggi masing-masing 4 byte big-endian.
-  const header = await readFile(sourcePath).then((buf) => buf.subarray(0, 33));
-  if (header.length < 33 || header.toString("ascii", 12, 16) !== "IHDR") {
-    fail(`${SOURCE_NAME} tidak punya chunk IHDR — berkas PNG rusak`);
-  }
-  const width = header.readUInt32BE(16);
-  const height = header.readUInt32BE(20);
-  if (width !== 1024 || height !== 1024) {
-    fail(
-      `${SOURCE_NAME} berdimensi ${width}x${height}, bukan 1024x1024 yang diminta bounty`,
-    );
-  }
+    // 4. Periksa tanda tangan PNG.
+    if (!kepala.subarray(0, 8).equals(TANDA_TANGAN_PNG)) {
+      gagal("tanda tangan PNG tidak cocok");
+    }
 
-  await mkdir(outDir, { recursive: true });
-  await copyFile(sourcePath, targetPath);
+    // 5. Periksa chunk pertama adalah IHDR dan dimensinya 1024x1024.
+    const jenisChunk = kepala.subarray(12, 16).toString("ascii");
+    if (jenisChunk !== "IHDR") {
+      gagal(`chunk pertama bukan IHDR, melainkan ${jenisChunk}`);
+    }
+    const lebar = kepala.readUInt32BE(16);
+    const tinggi = kepala.readUInt32BE(20);
+    if (lebar !== LEBAR_DIINGINKAN || tinggi !== TINGGI_DIINGINKAN) {
+      gagal(
+        `dimensi ${lebar}x${tinggi}, diharapkan ` +
+          `${LEBAR_DIINGINKAN}x${TINGGI_DIINGINKAN}`,
+      );
+    }
 
-  console.log(`disalin: ${sourcePath} -> ${targetPath}`);
-  console.log(`ukuran: ${info.size} byte (batas ${MAX_BYTES} byte)`);
-  console.log(`dimensi: ${width}x${height} px`);
-  console.log("PNG terverifikasi: magic header cocok, ukuran dalam batas.");
+    // Semua pemeriksaan lolos — salin berkasnya.
+    await mkdir(dirKeluaran, { recursive: true });
+    await copyFile(sumber, tujuan);
+
+    console.log(`disalin ke: ${tujuan}`);
+    console.log(`ukuran: ${info.size} byte`);
+    console.log(`dimensi: ${lebar}x${tinggi}`);
+    console.log("entry.png terverifikasi dan disalin.");
+  } finally {
+    await pegangan.close();
+  }
 }
 
-main().catch((err: unknown) => {
-  fail(err instanceof Error ? err.message : String(err));
-});
+await main();
