@@ -16,8 +16,8 @@ if (!existsSync(src)) {
   throw new Error("entry.png not found next to main.ts");
 }
 
-const outDir = join(here, "output");
+const outDir = process.env.MAKEFUN_OUTPUT_DIR || "/output";
 mkdirSync(outDir, { recursive: true });
 copyFileSync(src, join(outDir, "entry.png"));
 const bytes = statSync(join(outDir, "entry.png")).size;
-console.log(`entry.png copied to output/entry.png (${bytes} bytes)`);
+console.log(`entry.png copied to ${join(outDir, "entry.png")} (${bytes} bytes)`);
